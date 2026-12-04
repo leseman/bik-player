@@ -21,20 +21,40 @@ pub struct VideoStream {
     pub width: usize,
     pub height: usize,
     pub fps: f64,
+    /// Presentation time of the first decoded frame.
+    pub start_time: f64,
     pub frame_index: u64,
     next_deadline: Instant,
     ended: bool,
 }
 
 impl VideoStream {
-    /// Start decoding `path` as raw `rgba` frames at its native resolution.
-    pub fn spawn(path: &Path, width: usize, height: usize, fps: f64) -> Result<Self, String> {
+    /// Start decoding `path` as raw `rgba` frames at its native resolution,
+    /// beginning at `start_time` seconds.
+    pub fn spawn(
+        path: &Path,
+        width: usize,
+        height: usize,
+        fps: f64,
+        start_time: f64,
+    ) -> Result<Self, String> {
         if width == 0 || height == 0 {
             return Err("invalid video dimensions".to_string());
         }
 
-        let mut child = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-i"])
+        let start_time = if start_time.is_finite() && start_time > 0.0 {
+            start_time
+        } else {
+            0.0
+        };
+
+        let mut command = Command::new("ffmpeg");
+        command.args(["-hide_banner", "-loglevel", "error"]);
+        if start_time > 0.001 {
+            command.args(["-ss", &format!("{start_time:.3}")]);
+        }
+        let mut child = command
+            .arg("-i")
             .arg(path)
             .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .stdin(Stdio::null())
@@ -79,6 +99,7 @@ impl VideoStream {
             width,
             height,
             fps,
+            start_time,
             frame_index: 0,
             next_deadline: Instant::now() + frame_dur,
             ended: false,
@@ -126,8 +147,23 @@ impl Drop for VideoStream {
 
 /// Decode the first frame to RGBA so the UI can show a poster before playback.
 pub fn extract_first_frame(path: &Path, width: usize, height: usize) -> Result<Vec<u8>, String> {
-    let out = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-i"])
+    extract_frame_at(path, width, height, 0.0)
+}
+
+/// Decode a single frame at `time` seconds for scrubbing previews.
+pub fn extract_frame_at(
+    path: &Path,
+    width: usize,
+    height: usize,
+    time: f64,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-hide_banner", "-loglevel", "error"]);
+    if time.is_finite() && time > 0.001 {
+        command.args(["-ss", &format!("{time:.3}")]);
+    }
+    let out = command
+        .arg("-i")
         .arg(path)
         .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .stdin(Stdio::null())

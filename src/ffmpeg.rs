@@ -58,8 +58,7 @@ impl Probe {
     }
 }
 
-/// Run `ffprobe` and parse its JSON description of `path`.
-pub fn probe(path: &Path) -> Result<Probe, String> {
+fn run_probe(path: &Path) -> Result<Vec<u8>, String> {
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -78,7 +77,20 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
         return Err(format!("ffprobe failed: {}", err.trim()));
     }
 
-    serde_json::from_slice(&out.stdout).map_err(|e| format!("could not parse ffprobe output: {e}"))
+    Ok(out.stdout)
+}
+
+/// Run `ffprobe` and parse its JSON description of `path`.
+pub fn probe(path: &Path) -> Result<Probe, String> {
+    let raw = run_probe(path)?;
+    serde_json::from_slice(&raw).map_err(|e| format!("could not parse ffprobe output: {e}"))
+}
+
+/// Run `ffprobe` and return the raw JSON, including fields the player does not
+/// otherwise use. Handy for diagnostics.
+pub fn probe_json(path: &Path) -> Result<String, String> {
+    let raw = run_probe(path)?;
+    String::from_utf8(raw).map_err(|e| format!("ffprobe output was not UTF-8: {e}"))
 }
 
 #[derive(Debug, Clone, Default)]

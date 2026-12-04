@@ -1,9 +1,9 @@
-//! MP4 export through the system FFmpeg.
+//! Export through the system FFmpeg.
 //!
-//! Export is a second, independent `ffmpeg` pass that re-encodes the Bink file
-//! to H.264 + AAC in an MP4 container. It runs on a background thread and
-//! reports progress through a channel, so the GUI stays responsive and the
-//! export can be cancelled.
+//! Exports are a second, independent `ffmpeg` pass: either H.264/AAC MP4, or
+//! audio-only (M4A/AAC or lossless WAV). They run on a background thread and
+//! report progress through a channel, so the GUI stays responsive and exports
+//! can be cancelled.
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -27,12 +27,69 @@ pub enum ExportEvent {
     Cancelled,
 }
 
-/// A running MP4 export. Dropping it asks FFmpeg to stop.
+/// Audio-only export format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioFormat {
+    /// AAC in an M4A container (requires an AAC encoder).
+    M4a,
+    /// Uncompressed PCM in a WAV container.
+    Wav,
+}
+
+impl AudioFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioFormat::M4a => "M4A audio",
+            AudioFormat::Wav => "WAV audio",
+        }
+    }
+}
+
+/// What to encode.
+pub enum ExportKind {
+    VideoMp4 { encoder: String },
+    Audio { format: AudioFormat },
+}
+
+impl ExportKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ExportKind::VideoMp4 { .. } => "MP4 video",
+            ExportKind::Audio { format } => format.label(),
+        }
+    }
+
+    /// Pick an export kind from the output file extension.
+    pub fn for_output_extension(ext: &str, h264_encoder: Option<&str>) -> Result<Self, String> {
+        match ext.to_ascii_lowercase().as_str() {
+            "mp4" | "m4v" | "mov" => {
+                let encoder = h264_encoder
+                    .ok_or_else(|| {
+                        "no H.264 encoder available (libx264 or h264_videotoolbox)".to_string()
+                    })?
+                    .to_string();
+                Ok(Self::VideoMp4 { encoder })
+            }
+            "m4a" | "aac" => Ok(Self::Audio {
+                format: AudioFormat::M4a,
+            }),
+            "wav" => Ok(Self::Audio {
+                format: AudioFormat::Wav,
+            }),
+            other => Err(format!(
+                "unsupported output extension .{other} (use .mp4, .m4a or .wav)"
+            )),
+        }
+    }
+}
+
+/// A running export. Dropping it asks FFmpeg to stop.
 pub struct ExportJob {
     rx: Receiver<ExportEvent>,
     cancel: Arc<AtomicBool>,
     pub output: PathBuf,
     pub duration: f64,
+    pub label: &'static str,
 }
 
 impl ExportJob {
@@ -43,25 +100,52 @@ impl ExportJob {
         input: &Path,
         output: &Path,
         duration: f64,
-        encoder: &str,
+        kind: ExportKind,
     ) -> Result<Self, String> {
+        let label = kind.label();
+
         let mut cmd = Command::new("ffmpeg");
         cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-            .arg(input)
-            .args(["-map", "0:v:0", "-map", "0:a?"])
-            // Keep yuv420p happy with odd-sized sources.
-            .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+            .arg(input);
 
-        if encoder == "libx264" {
-            cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "20"]);
-        } else {
-            // VideoToolbox (and other hardware encoders) ignore -crf.
-            cmd.args(["-c:v", encoder, "-b:v", "6M"]);
+        match &kind {
+            ExportKind::VideoMp4 { encoder } => {
+                cmd.args(["-map", "0:v:0", "-map", "0:a?"])
+                    // Keep yuv420p happy with odd-sized sources.
+                    .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]);
+
+                if encoder == "libx264" {
+                    cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "20"]);
+                } else {
+                    // VideoToolbox (and other hardware encoders) ignore -crf.
+                    cmd.args(["-c:v", encoder.as_str(), "-b:v", "6M"]);
+                }
+
+                cmd.args([
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                ]);
+            }
+            ExportKind::Audio { format } => {
+                cmd.arg("-vn");
+                match format {
+                    AudioFormat::M4a => {
+                        cmd.args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]);
+                    }
+                    AudioFormat::Wav => {
+                        cmd.args(["-c:a", "pcm_s16le"]);
+                    }
+                }
+            }
         }
 
-        cmd.args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"])
-            .args(["-movflags", "+faststart"])
-            .args(["-progress", "pipe:1", "-nostats"])
+        cmd.args(["-progress", "pipe:1", "-nostats"])
             .arg(output)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -91,6 +175,7 @@ impl ExportJob {
             cancel,
             output: output.to_path_buf(),
             duration,
+            label,
         })
     }
 
@@ -192,9 +277,9 @@ pub fn export_blocking(
     input: &Path,
     output: &Path,
     duration: f64,
-    encoder: &str,
+    kind: ExportKind,
 ) -> Result<(), String> {
-    let job = ExportJob::spawn(input, output, duration, encoder)?;
+    let job = ExportJob::spawn(input, output, duration, kind)?;
     let mut last: Option<f64> = None;
     loop {
         match job.try_recv() {

@@ -7,6 +7,7 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub struct AudioData {
     pub samples: Vec<f32>,
@@ -80,9 +81,12 @@ impl AudioOut {
         })
     }
 
-    /// Replace whatever is queued with `data` and start from the beginning.
-    pub fn play(&self, data: &AudioData, volume: f32) {
+    /// Replace whatever is queued with `data` and start at `offset` seconds.
+    pub fn play_from(&self, data: &AudioData, offset: f64, volume: f32) {
         self.player.stop();
+        // Keep the player paused until the seek has been applied so we do not
+        // hear a sliver of audio from the start.
+        self.player.pause();
 
         let channels = rodio::ChannelCount::new(data.channels).unwrap_or(std::num::NonZeroU16::MIN);
         let rate = rodio::SampleRate::new(data.sample_rate).unwrap_or(std::num::NonZeroU32::MIN);
@@ -90,6 +94,11 @@ impl AudioOut {
         let source = rodio::buffer::SamplesBuffer::new(channels, rate, data.samples.clone());
         self.player.append(source);
         self.player.set_volume(volume.clamp(0.0, 1.0));
+
+        if offset.is_finite() && offset > 0.0 {
+            let _ = self.player.try_seek(Duration::from_secs_f64(offset));
+        }
+
         self.player.play();
     }
 
