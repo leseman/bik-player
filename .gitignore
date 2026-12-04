@@ -1,0 +1,11 @@
+# Build output
+/target/
+
+# Never commit game media / copyrighted video files
+*.bik
+*.bk2
+*.binka
+
+# OS noise
+.DS_Store
+Thumbs.db

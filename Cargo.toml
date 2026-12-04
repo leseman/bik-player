@@ -1,0 +1,22 @@
+[package]
+name = "bik-player"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A tiny cross-platform GUI player for Bink (.bik) videos, powered by the system FFmpeg."
+license = "MIT"
+repository = "https://github.com/leseman/bik-player"
+keywords = ["bink", "video", "player", "ffmpeg", "egui"]
+categories = ["multimedia::video"]
+
+[dependencies]
+eframe = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.18"
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
