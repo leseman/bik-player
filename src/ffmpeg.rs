@@ -92,6 +92,9 @@ pub struct DecoderStatus {
     pub dec_video: bool,
     pub dec_audio_rdft: bool,
     pub dec_audio_dct: bool,
+    pub enc_libx264: bool,
+    pub enc_h264_videotoolbox: bool,
+    pub enc_aac: bool,
 }
 
 impl DecoderStatus {
@@ -103,6 +106,20 @@ impl DecoderStatus {
             && self.demuxer_bink
             && self.dec_video
             && (self.dec_audio_rdft || self.dec_audio_dct)
+    }
+
+    pub fn h264_encoder_name(&self) -> Option<&'static str> {
+        if self.enc_libx264 {
+            Some("libx264")
+        } else if self.enc_h264_videotoolbox {
+            Some("h264_videotoolbox")
+        } else {
+            None
+        }
+    }
+
+    pub fn can_export_mp4(&self) -> bool {
+        self.h264_encoder_name().is_some() && self.enc_aac
     }
 }
 
@@ -174,6 +191,20 @@ pub fn detect() -> DecoderStatus {
             s.demuxer_bink = text
                 .lines()
                 .any(|line| line.split_whitespace().any(|token| token == "bink"));
+        }
+
+        if let Ok(out) = Command::new("ffmpeg")
+            .args(["-hide_banner", "-encoders"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let has = |name: &str| {
+                text.lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(name))
+            };
+            s.enc_libx264 = has("libx264");
+            s.enc_h264_videotoolbox = has("h264_videotoolbox");
+            s.enc_aac = has("aac");
         }
     }
 

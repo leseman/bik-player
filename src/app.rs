@@ -7,6 +7,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use crate::audio::{self, AudioData, AudioOut};
+use crate::export::{ExportEvent, ExportJob};
 use crate::ffmpeg::{self, DecoderStatus, Probe};
 use crate::player::{self, PollResult, VideoStream};
 
@@ -49,6 +50,10 @@ pub struct BikPlayerApp {
     audio_started: bool,
     volume: f32,
     muted: bool,
+
+    export: Option<ExportJob>,
+    export_seconds: f64,
+    export_message: Option<(bool, String)>,
 }
 
 impl Default for BikPlayerApp {
@@ -74,6 +79,9 @@ impl Default for BikPlayerApp {
             audio_started: false,
             volume: 0.8,
             muted: false,
+            export: None,
+            export_seconds: 0.0,
+            export_message: None,
         }
     }
 }
@@ -306,6 +314,98 @@ impl BikPlayerApp {
         }
     }
 
+    // ---------------------------------------------------------------- export
+
+    fn begin_export(&mut self) {
+        if self.export.is_some() {
+            return;
+        }
+        let Some(input) = self.path.clone() else {
+            return;
+        };
+        let Some(encoder) = self.status.h264_encoder_name() else {
+            self.export_message = Some((false, "No H.264 encoder found in FFmpeg.".to_string()));
+            return;
+        };
+
+        let stem = input
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "video".to_string());
+
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("MP4 video", &["mp4"])
+            .set_file_name(format!("{stem}.mp4"))
+            .save_file()
+        else {
+            return;
+        };
+        let output = if path.extension().is_none() {
+            path.with_extension("mp4")
+        } else {
+            path
+        };
+
+        // Exporting and playing at the same time just competes for CPU.
+        self.pause();
+
+        match ExportJob::spawn(&input, &output, self.duration(), encoder) {
+            Ok(job) => {
+                self.export_seconds = 0.0;
+                self.export_message = None;
+                self.export = Some(job);
+            }
+            Err(e) => {
+                self.export_message = Some((false, format!("Could not start export: {e}")));
+            }
+        }
+    }
+
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let mut latest: Option<f64> = None;
+        let mut terminal: Option<ExportEvent> = None;
+
+        if let Some(job) = &self.export {
+            while let Some(event) = job.try_recv() {
+                match event {
+                    ExportEvent::Progress { seconds } => latest = Some(seconds),
+                    other => {
+                        terminal = Some(other);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(seconds) = latest {
+            self.export_seconds = seconds;
+        }
+
+        if let Some(event) = terminal {
+            let duration = self.export.as_ref().map(|j| j.duration).unwrap_or(0.0);
+            self.export = None;
+            match event {
+                ExportEvent::Done { output } => {
+                    self.export_seconds = duration;
+                    self.export_message = Some((true, format!("Saved MP4: {}", output.display())));
+                }
+                ExportEvent::Failed(e) => {
+                    self.export_message = Some((false, format!("Export failed: {e}")));
+                }
+                ExportEvent::Cancelled => {
+                    self.export_message = Some((false, "Export cancelled.".to_string()));
+                }
+                ExportEvent::Progress { .. } => {}
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        if self.export.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
+
     fn upload_frame(&mut self, rgba: Vec<u8>, width: usize, height: usize) {
         if rgba.len() != width * height * 4 {
             return;
@@ -429,6 +529,27 @@ impl BikPlayerApp {
                 .clicked()
             {
                 self.stop();
+            }
+
+            ui.separator();
+
+            let exporting = self.export.is_some();
+            let can_export = self.probe.is_some() && !exporting && self.status.can_export_mp4();
+            let response = ui.add_enabled(
+                can_export,
+                egui::Button::new(if exporting {
+                    "Exporting…"
+                } else {
+                    "Export MP4…"
+                }),
+            );
+            let response = if !self.status.can_export_mp4() {
+                response.on_disabled_hover_text("This FFmpeg build has no H.264 + AAC encoders")
+            } else {
+                response
+            };
+            if response.clicked() {
+                self.begin_export();
             }
 
             ui.separator();
@@ -608,6 +729,12 @@ impl BikPlayerApp {
         status_row(ui, "Bink audio (RDFT)", s.dec_audio_rdft, "");
         status_row(ui, "Bink audio (DCT)", s.dec_audio_dct, "");
 
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("MP4 export encoders").strong());
+        status_row(ui, "H.264 (libx264)", s.enc_libx264, "");
+        status_row(ui, "H.264 (VideoToolbox)", s.enc_h264_videotoolbox, "");
+        status_row(ui, "AAC audio", s.enc_aac, "");
+
         ui.add_space(4.0);
         if s.all_ok() {
             ui.colored_label(GREEN, "Ready: this system can decode Bink video.");
@@ -634,6 +761,48 @@ impl BikPlayerApp {
         );
         if !s.ffmpeg_path.is_empty() {
             field(ui, "ffmpeg path", &s.ffmpeg_path);
+        }
+    }
+
+    fn export_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(job) = &self.export {
+            let duration = job.duration;
+            let progress = if duration > 0.0 {
+                (self.export_seconds / duration).clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            };
+            ui.add(egui::ProgressBar::new(progress).show_percentage());
+            field(
+                ui,
+                "Encoded",
+                &format!("{} / {}", fmt_time(self.export_seconds), fmt_time(duration)),
+            );
+            field(ui, "Output", &job.output.display().to_string());
+            if job.is_cancelling() {
+                ui.weak("Cancelling…");
+            } else if ui.button("Cancel export").clicked() {
+                job.cancel();
+            }
+            ui.weak("Converting to H.264 + AAC with FFmpeg.");
+            return;
+        }
+
+        let can_export = self.probe.is_some() && self.status.can_export_mp4();
+        if ui
+            .add_enabled(can_export, egui::Button::new("Export MP4…"))
+            .clicked()
+        {
+            self.begin_export();
+        }
+        if !self.status.can_export_mp4() {
+            ui.colored_label(
+                ORANGE,
+                "This FFmpeg build has no H.264 + AAC encoders, so MP4 export is unavailable.",
+            );
+        }
+        if let Some((ok, message)) = &self.export_message {
+            ui.colored_label(if *ok { GREEN } else { ORANGE }, message);
         }
     }
 
@@ -677,6 +846,11 @@ impl BikPlayerApp {
                 }
 
                 ui.add_space(8.0);
+                ui.separator();
+                ui.heading("Export to MP4");
+                self.export_ui(ui);
+
+                ui.add_space(8.0);
                 if ui.button("Re-run system check").clicked() {
                     self.status = ffmpeg::detect();
                 }
@@ -694,6 +868,7 @@ impl eframe::App for BikPlayerApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_input(ctx);
         self.poll_audio_load();
+        self.poll_export(ctx);
 
         if self.state != PlayState::Playing {
             return;

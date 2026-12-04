@@ -9,18 +9,23 @@ The window shows the video on the left and, on the right:
 
 - **Encoding information** — container, codecs, resolution, frame rate, pixel
   format, duration, bitrate, frame count, audio details.
-- **System & decoder status** — whether FFmpeg/ffprobe are installed and whether
-  the Bink demuxer and Bink video/audio decoders are present.
+- **System & decoder status** — whether FFmpeg/ffprobe are installed, whether
+  the Bink demuxer and Bink video/audio decoders are present, and whether H.264
+  + AAC encoders are available for MP4 export.
+- **Export to MP4** — convert the current file to H.264/AAC MP4 (for modern
+  players, phones, and editors) with a progress bar and cancel button.
 
 ![no bundled media](https://img.shields.io/badge/media-none--bundled-brightgreen)
 
 ## Features
 
 - Play / Pause / Stop (with audio)
+- **Export to MP4** (H.264 + AAC) with progress and cancel
 - Open via button, drag-and-drop, or command line
 - Encoding details read with `ffprobe`
-- Decoder availability check with `ffmpeg -decoders` / `-demuxers`
-- Headless CLI modes: `--check`, `--probe`, `--selftest`
+- Decoder / encoder availability check with `ffmpeg -decoders`, `-demuxers`,
+  and `-encoders`
+- Headless CLI modes: `--check`, `--probe`, `--selftest`, `--export`
 - No network access, no telemetry
 
 ## Requirements
@@ -82,7 +87,22 @@ Built artifacts (`BIK Player.app`, `bik-player`) are intentionally git-ignored.
 | Open | `Open .bik…`, drag a file onto the window, or pass it on the command line |
 | Play / Pause | Buttons, or `Space` |
 | Stop | Button, or `S` |
+| Export MP4 | `Export MP4…` button (toolbar or side panel) |
 | Volume | Toolbar slider, `Mute` checkbox |
+
+## MP4 export
+
+Press **Export MP4…**, choose where to save, and the app re-encodes the Bink
+file with FFmpeg:
+
+- H.264 video (`libx264`, or hardware `h264_videotoolbox` if `libx264` is absent)
+- AAC audio at 192 kbit/s
+- `+faststart` so the file starts quickly when streamed
+
+Progress is shown in the side panel and the export can be cancelled. The app
+checks for a usable H.264 and AAC encoder and disables export if they are
+missing. Re-encoding is not lossless — it is meant for compatibility, not
+archival.
 
 ## CLI
 
@@ -90,12 +110,14 @@ Built artifacts (`BIK Player.app`, `bik-player`) are intentionally git-ignored.
 bik-player --check            # system + Bink decoder availability
 bik-player --probe FILE.bik   # print encoding information
 bik-player --selftest FILE.bik  # decode 30 frames + audio without a window
+bik-player --export IN.bik OUT.mp4  # headless MP4 export
 bik-player --help
 bik-player --version
 ```
 
 `--check` and `--selftest` are useful for confirming a machine can decode Bink
-without opening the GUI.
+without opening the GUI. `--export` does the same conversion as the GUI button
+and prints progress in the terminal.
 
 ## How it works
 
@@ -106,6 +128,8 @@ without opening the GUI.
 - Audio is decoded by a second `ffmpeg` pass to float32 PCM and played with
   [rodio](https://github.com/RustAudio/rodio).
 - Decoder detection parses `ffmpeg -decoders` and `ffmpeg -demuxers`.
+- MP4 export runs another `ffmpeg` pass (`libx264` + `aac`) and reads its
+  `-progress` stream to drive the progress bar.
 
 Because decoding is delegated to FFmpeg, this app contains **no proprietary
 codec code** and **no media files**.
@@ -117,8 +141,16 @@ src/main.rs    entry point + CLI modes
 src/app.rs     egui GUI, playback state, info panels
 src/player.rs  FFmpeg video subprocess -> RGBA frame stream
 src/audio.rs   FFmpeg audio subprocess -> rodio playback
-src/ffmpeg.rs  ffprobe parsing + decoder detection
+src/export.rs  FFmpeg H.264/AAC MP4 export with progress + cancel
+src/ffmpeg.rs  ffprobe parsing + decoder/encoder detection
+src/icon.png   app + window icon (bundled at compile time)
 ```
+
+## App icon
+
+`src/icon.png` is embedded into the window icon at compile time. On macOS,
+`scripts/build-macos-app.sh` also turns it into an `.icns` so **BIK Player.app**
+shows the icon in Finder, the Dock, and the app switcher.
 
 ## Notes on Bink
 

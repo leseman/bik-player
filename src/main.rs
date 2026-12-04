@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod export;
 mod ffmpeg;
 mod player;
 
@@ -48,14 +49,31 @@ fn main() -> eframe::Result {
             }
         }
     }
+    if let Some(i) = args.iter().position(|a| a == "--export") {
+        match (args.get(i + 1), args.get(i + 2)) {
+            (Some(input), Some(output)) => {
+                run_export(PathBuf::from(input), PathBuf::from(output));
+                return Ok(());
+            }
+            _ => {
+                eprintln!("error: --export requires INPUT and OUTPUT paths");
+                std::process::exit(2);
+            }
+        }
+    }
 
     let initial = args.iter().find(|a| !a.starts_with('-')).map(PathBuf::from);
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1200.0, 760.0])
+        .with_min_inner_size([900.0, 560.0])
+        .with_title("BIK Player");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("icon.png")) {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 760.0])
-            .with_min_inner_size([900.0, 560.0])
-            .with_title("BIK Player"),
+        viewport,
         ..Default::default()
     };
 
@@ -77,7 +95,8 @@ fn print_help() {
            -V, --version    Show the version\n\
                --check      Print system / decoder availability and exit\n\
                --probe FILE Run ffprobe on FILE and print the encoding info\n\
-               --selftest FILE  Decode a few frames + audio without opening a window\n",
+               --selftest FILE  Decode a few frames + audio without opening a window\n\
+               --export IN OUT  Convert IN to an H.264/AAC MP4 at OUT (headless)\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -119,6 +138,17 @@ fn print_check() {
     println!("  binkvideo       : {}", mark(s.dec_video));
     println!("  binkaudio_rdft  : {}", mark(s.dec_audio_rdft));
     println!("  binkaudio_dct   : {}", mark(s.dec_audio_dct));
+    println!("  enc libx264     : {}", mark(s.enc_libx264));
+    println!("  enc videotoolbox: {}", mark(s.enc_h264_videotoolbox));
+    println!("  enc aac         : {}", mark(s.enc_aac));
+    println!(
+        "  MP4 export      : {}",
+        if s.can_export_mp4() {
+            "ready (H.264 + AAC)"
+        } else {
+            "unavailable (needs an H.264 and an AAC encoder)"
+        }
+    );
     println!(
         "  overall         : {}",
         if s.all_ok() {
@@ -183,6 +213,54 @@ fn run_selftest(path: PathBuf) {
         Ok(message) => println!("{message}"),
         Err(e) => {
             eprintln!("selftest FAILED: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn run_export(input: PathBuf, output: PathBuf) {
+    let status = ffmpeg::detect();
+    let Some(encoder) = status.h264_encoder_name() else {
+        eprintln!(
+            "export FAILED: this FFmpeg build has no H.264 encoder (libx264 or h264_videotoolbox)"
+        );
+        std::process::exit(1);
+    };
+    if !status.enc_aac {
+        eprintln!("export FAILED: this FFmpeg build has no AAC encoder");
+        std::process::exit(1);
+    }
+
+    let probe = match ffmpeg::probe(&input) {
+        Ok(probe) => probe,
+        Err(e) => {
+            eprintln!("export FAILED: {e}");
+            std::process::exit(1);
+        }
+    };
+    let duration = probe
+        .format
+        .duration
+        .as_deref()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+
+    println!(
+        "exporting {} -> {} (encoder: {encoder})",
+        input.display(),
+        output.display()
+    );
+    match export::export_blocking(&input, &output, duration, encoder) {
+        Ok(()) => {
+            let size = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "export OK: {} ({:.1} MB)",
+                output.display(),
+                size as f64 / 1_048_576.0
+            );
+        }
+        Err(e) => {
+            eprintln!("export FAILED: {e}");
             std::process::exit(1);
         }
     }
