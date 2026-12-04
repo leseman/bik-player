@@ -106,6 +106,34 @@ impl DecoderStatus {
     }
 }
 
+/// Make sure `ffmpeg` / `ffprobe` can be found even when the app was started
+/// from Finder, where the process does not inherit the user's shell `PATH`.
+pub fn ensure_runtime_path() {
+    if find_in_path("ffmpeg").is_some() && find_in_path("ffprobe").is_some() {
+        return;
+    }
+
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+
+    #[cfg(target_os = "macos")]
+    let extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+    #[cfg(not(target_os = "macos"))]
+    let extra = ["/usr/local/bin", "/usr/bin", "/bin"];
+
+    for dir in extra {
+        let candidate = PathBuf::from(dir);
+        if candidate.is_dir() && !dirs.iter().any(|existing| existing == &candidate) {
+            dirs.push(candidate);
+        }
+    }
+
+    if let Ok(joined) = std::env::join_paths(&dirs) {
+        std::env::set_var("PATH", joined);
+    }
+}
+
 /// Query the system for FFmpeg and the Bink components we care about.
 pub fn detect() -> DecoderStatus {
     let mut s = DecoderStatus::default();

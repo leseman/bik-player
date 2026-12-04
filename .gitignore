@@ -1,6 +1,10 @@
 # Build output
 /target/
 
+# Locally built app artifacts (see scripts/build-macos-app.sh)
+/bik-player
+/BIK Player.app/
+
 # Never commit game media / copyrighted video files
 *.bik
 *.bk2

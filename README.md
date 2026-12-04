@@ -61,6 +61,20 @@ cargo run --release
 
 Release binary: `target/release/bik-player`
 
+### macOS app bundle
+
+To get a double-clickable **`BIK Player.app`** in the project folder (plus a
+plain `bik-player` binary for the terminal):
+
+```sh
+./scripts/build-macos-app.sh
+```
+
+The app bundle is ad-hoc signed for local use. It finds Homebrew's FFmpeg even
+when launched from Finder, which does not inherit your shell `PATH`.
+
+Built artifacts (`BIK Player.app`, `bik-player`) are intentionally git-ignored.
+
 ## Controls
 
 | Action | How |
@@ -75,7 +89,7 @@ Release binary: `target/release/bik-player`
 ```sh
 bik-player --check            # system + Bink decoder availability
 bik-player --probe FILE.bik   # print encoding information
-bik-player --selftest FILE.bik# decode 30 frames + audio without a window
+bik-player --selftest FILE.bik  # decode 30 frames + audio without a window
 bik-player --help
 bik-player --version
 ```
