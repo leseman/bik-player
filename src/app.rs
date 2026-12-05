@@ -1180,45 +1180,8 @@ impl BikPlayerApp {
             return;
         }
 
-        let has_file = self.probe.is_some();
-        let can_video = has_file && self.status.can_export_mp4();
-        if ui
-            .add_enabled(can_video, egui::Button::new("Export MP4 video…"))
-            .clicked()
-        {
-            if let Some(encoder) = self.status.h264_encoder_name() {
-                self.begin_export(ExportKind::VideoMp4 {
-                    encoder: encoder.to_string(),
-                });
-            }
-        }
-
-        let has_audio = self.probe.as_ref().and_then(|p| p.audio()).is_some();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    has_audio && self.status.enc_aac,
-                    egui::Button::new("Audio (M4A)…"),
-                )
-                .clicked()
-            {
-                self.begin_export(ExportKind::Audio {
-                    format: AudioFormat::M4a,
-                });
-            }
-            if ui
-                .add_enabled(has_audio, egui::Button::new("Audio (WAV)…"))
-                .clicked()
-            {
-                self.begin_export(ExportKind::Audio {
-                    format: AudioFormat::Wav,
-                });
-            }
-        });
-
-        if !can_video {
-            ui.colored_label(ORANGE, "MP4 export needs an H.264 + AAC encoder in FFmpeg.");
-        }
+        // Export buttons live in the toolbar's Export menu; the side panel only
+        // tracks a running export and shows the last result.
         if let Some((ok, message)) = &self.export_message {
             ui.colored_label(if *ok { GREEN } else { ORANGE }, message);
         }
@@ -1246,10 +1209,14 @@ impl BikPlayerApp {
                 ui.heading("System & decoders");
                 self.system_ui(ui);
 
-                ui.add_space(8.0);
-                ui.separator();
-                ui.heading("Export");
-                self.export_ui(ui);
+                // The export buttons live in the toolbar's Export menu; the
+                // side panel only shows progress / results when relevant.
+                if self.export.is_some() || self.export_message.is_some() {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.heading("Export");
+                    self.export_ui(ui);
+                }
 
                 ui.add_space(8.0);
                 ui.separator();
@@ -1269,18 +1236,9 @@ impl BikPlayerApp {
                 }
 
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Re-run system check").clicked() {
-                        self.status = ffmpeg::detect();
-                    }
-                    if ui
-                        .button("Save diagnostics…")
-                        .on_hover_text("Write all info and diagnostics to a TXT file")
-                        .clicked()
-                    {
-                        self.save_diagnostics();
-                    }
-                });
+                if ui.button("Re-run system check").clicked() {
+                    self.status = ffmpeg::detect();
+                }
                 if let Some((ok, message)) = &self.info_message {
                     ui.colored_label(if *ok { GREEN } else { ORANGE }, message);
                 }
