@@ -1,6 +1,6 @@
 [package]
 name = "bik-player"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.85"
 description = "A tiny cross-platform GUI player for Bink (.bik) videos, powered by the system FFmpeg."
